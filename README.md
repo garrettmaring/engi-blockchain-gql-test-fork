@@ -35,7 +35,9 @@ dotnet run
 
 This will launch the server on the default port `5000`. 
 
-You can access the GraphQL UIs on the url `http://localhost:5000/ui/{graphiql|playground|altair|voyager}`.
+You can access two graphical GraphQL clients to help with development:
+- Altair: `http://localhost:5000/ui/altair` to execute queries/mutations.
+- Voyager: `http://localhost:5000/ui/voyager` to explore a diagram of the GraphQL types.
 
 ## Integration tests
 
@@ -48,6 +50,10 @@ docker-compose -f docker-compose-integration-tests.yml up --exit-code-from tests
 ```
 
 Once the tests complete, a `.trx` (XML) file with the results will be available inside the `integration-test-results` directory, which is mapped from the test container.
+
+## Authentication
+
+
 
 ## Off-chain indexing
 
