@@ -27,6 +27,9 @@ public class RootQuery : ObjectGraphType
         Field<AccountsQuery>("accounts")
             .Resolve(_ => new { });
 
+        Field<AnalysisQuery>("analysis")
+            .Resolve(_ => new { });
+
         Field<AuthQuery>("auth")
             .Resolve(_ => new { });
 
