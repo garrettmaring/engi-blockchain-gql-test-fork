@@ -17,7 +17,7 @@ public class AccountsQuery : ObjectGraphType
             .AllowAnonymous();
     }
 
-    private async Task<object?> CheckExistenceAsync(IResolveFieldContext<object?> context)
+    public async Task<object?> CheckExistenceAsync(IResolveFieldContext<object?> context)
     {
         var addresses = context.GetArgument<string[]>("addresses");
 

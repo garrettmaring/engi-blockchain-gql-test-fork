@@ -3,12 +3,13 @@
   <PropertyGroup>
     <TargetFramework>net6.0</TargetFramework>
     <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
 
     <IsPackable>false</IsPackable>
-
-    <RootNamespace>Engi.Substrate</RootNamespace>
     <AssemblyName>Engi.Substrate.Tests</AssemblyName>
     <RazorCompileOnPublish>false</RazorCompileOnPublish>
+    <PreserveCompilationContext>true</PreserveCompilationContext>
   </PropertyGroup>
 
   <ItemGroup>
@@ -23,10 +24,14 @@
       <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
       <PrivateAssets>all</PrivateAssets>
     </PackageReference>
+    <PackageReference Include="GraphQL" Version="7.4.0" />
+    <PackageReference Include="Moq" Version="*" />
   </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\engi-substrate\Engi.Substrate.csproj" />
+    <ProjectReference Include="..\engi-server\Engi.Substrate.Server.csproj" />
+    <ProjectReference Include="..\libgit2sharp\LibGit2Sharp\LibGit2Sharp.csproj" />
   </ItemGroup>
 
 </Project>
