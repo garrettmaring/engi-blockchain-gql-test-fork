@@ -1,12 +1,17 @@
+using Amazon.IdentityManagement;
+using Amazon.Runtime;
+using Amazon.SecurityToken;
+using Amazon.SecurityToken.Model;
 using Amazon.SimpleNotificationService;
 using Amazon.SQS;
 using Engi.Substrate;
+using Engi.Substrate.Indexing;
+using Engi.Substrate.Observers;
 using Engi.Substrate.Server;
 using Engi.Substrate.Server.Async;
 using Engi.Substrate.Server.Authentication;
 using Engi.Substrate.Server.Email;
 using Engi.Substrate.Server.Github;
-using Engi.Substrate.Server.Indexing;
 using Engi.Substrate.Server.Types.Authentication;
 using GraphQL;
 using GraphQL.Server.Transports.AspNetCore;
@@ -15,14 +20,16 @@ using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Mvc.Authorization;
+using Microsoft.Extensions.Caching.Memory;
+using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.Tokens;
 using Polly;
+using Raven.Client.Documents.Conventions;
 
 var builder = WebApplication.CreateBuilder(args);
 
 var applicationSection = builder.Configuration.GetRequiredSection("Application");
 var engiSection = builder.Configuration.GetRequiredSection("Engi");
-var substrateSection = builder.Configuration.GetRequiredSection("Substrate");
 
 builder.WebHost.UseSentry(options =>
 {
@@ -36,22 +43,44 @@ builder.Services.AddHealthChecks();
 builder.Services.AddHttpClient();
 builder.Services.AddMemoryCache();
 
-builder.Services.Configure<SubstrateClientOptions>(substrateSection);
-builder.Services.AddHttpClient(nameof(SubstrateClient), http =>
+builder.Services.AddOptions<SubstrateClientOptions>()
+    .Bind(builder.Configuration.GetRequiredSection("Substrate"))
+    .ValidateDataAnnotations()
+    .ValidateOnStart();
+
+builder.Services.AddHttpClient(nameof(SubstrateClient), (serviceProvider, http) =>
     {
-        var options = substrateSection
-            .Get<SubstrateClientOptions>();
+        var options = serviceProvider
+            .GetRequiredService<IOptions<SubstrateClientOptions>>().Value;
 
         http.BaseAddress = new Uri(options.HttpUrl);
     })
     .AddTransientHttpErrorPolicy(x => x.WaitAndRetryAsync(3, @try => TimeSpan.FromSeconds(@try)));
+
 builder.Services.AddTransient(sp =>
 {
     var httpClientFactory = sp.GetRequiredService<IHttpClientFactory>();
     return new SubstrateClient(httpClientFactory);
 });
 
-builder.Services.AddRaven(builder.Configuration.GetRequiredSection("Raven"));
+builder.Services.AddRaven(
+    builder.Configuration.GetRequiredSection("Raven"),
+    conventions =>
+    {
+        conventions.ThrowIfQueryPageSizeIsNotSet = true;
+
+        conventions.Serialization = new EngiSerializationConventions();
+
+        conventions.FindCollectionName = type =>
+        {
+            if (typeof(EmailDispatchCommand).IsAssignableFrom(type))
+            {
+                return $"{nameof(EmailDispatchCommand)}s";
+            }
+
+            return DocumentConventions.DefaultGetCollectionName(type);
+        };
+    });
 
 // ASP.NET + auth
 
@@ -62,8 +91,15 @@ builder.Services
         opts.JsonSerializerOptions.Converters.Add(new InputsJsonConverter());
     });
 
-builder.Services.Configure<ApplicationOptions>(applicationSection);
-builder.Services.Configure<EngiOptions>(engiSection);
+builder.Services.AddOptions<ApplicationOptions>()
+    .Bind(applicationSection)
+    .ValidateDataAnnotations()
+    .ValidateOnStart();
+
+builder.Services.AddOptions<EngiOptions>()
+    .Bind(engiSection)
+    .ValidateDataAnnotations()
+    .ValidateOnStart();
 
 var jwtSection = builder.Configuration.GetRequiredSection("Jwt");
 var jwtOptions = jwtSection.Get<JwtOptions>();
@@ -82,7 +118,11 @@ var jwtTokenValidationParameters = new TokenValidationParameters
     ValidateLifetime = true
 };
 
-builder.Services.Configure<JwtOptions>(jwtSection);
+builder.Services.AddOptions<JwtOptions>()
+    .Bind(jwtSection)
+    .ValidateDataAnnotations()
+    .ValidateOnStart();
+
 builder.Services.AddSingleton(jwtOptions);
 builder.Services.AddSingleton(jwtTokenValidationParameters);
 
@@ -241,20 +281,55 @@ if(engiOptions.DisableEngineIntegration == false)
     builder.Services.AddHostedService<SolveJobService>();
 }
 
+// aws
+
+builder.Services.AddTransient<Func<Task<AWSCredentials>>>(serviceProvider =>
+{
+    var cache = serviceProvider.GetRequiredService<IMemoryCache>();
+    var awsOptions = serviceProvider.GetRequiredService<IOptions<AwsOptions>>().Value;
+
+    return () => cache.GetOrCreateAsync("sts-assume-role", async e =>
+    {
+        if (string.IsNullOrEmpty(engiOptions.AssumeRoleArn))
+        {
+            return FallbackCredentialsFactory.GetCredentials();
+        }
+
+        var stsConfig = new AmazonSecurityTokenServiceConfig().Apply(awsOptions);
+
+        var sts = new AmazonSecurityTokenServiceClient(stsConfig);
+
+        var assumedRole = await sts.AssumeRoleAsync(new AssumeRoleRequest
+        {
+            DurationSeconds = (int)TimeSpan.FromMinutes(30).TotalSeconds,
+            RoleSessionName = "graphql",
+            RoleArn = engiOptions.AssumeRoleArn
+        });
+
+        // expire cache 15 minutes before actually expiring to allow time for processing
+
+        e.AbsoluteExpiration = assumedRole.Credentials.Expiration - TimeSpan.FromMinutes(15);
+
+        return assumedRole.Credentials;
+    });
+});
+
 // localstack
 
 var awsSection = builder.Configuration.GetRequiredSection("Aws");
 
-builder.Services.Configure<AwsOptions>(awsSection)
-    .PostConfigure<AwsOptions>(aws =>
-    {
-        // just to be safe, override this if not running locally
+builder.Services.AddOptions<AwsOptions>()
+    .Bind(awsSection);
 
-        if (!builder.Environment.IsDevelopment())
-        {
-            aws.ServiceUrl = null;
-        }
-    });
+builder.Services.PostConfigure<AwsOptions>(aws =>
+{
+    // just to be safe, override this if not running locally
+
+    if (!builder.Environment.IsDevelopment())
+    {
+        aws.ServiceUrl = null;
+    }
+});
 
 if (builder.Environment.IsDevelopment() && engiOptions.DisableEngineIntegration == false)
 {
@@ -263,21 +338,19 @@ if (builder.Environment.IsDevelopment() && engiOptions.DisableEngineIntegration 
     builder.Services.PostConfigure<EngiOptions>(engiOptions =>
     {
         if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("AWS_ACCESS_KEY_ID"))
-            || string.IsNullOrEmpty(Environment.GetEnvironmentVariable("AWS_SECRET_ACCESS_KEY"))
-            || string.IsNullOrEmpty(Environment.GetEnvironmentVariable("AWS_DEFAULT_REGION")))
+            || string.IsNullOrEmpty(Environment.GetEnvironmentVariable("AWS_SECRET_ACCESS_KEY")))
         {
-            Console.Error.WriteLine("Make sure to set AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY and AWS_DEFAULT_REGION as described in DEVELOPMENT.md.");
+            Console.Error.WriteLine("Make sure to set AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY as described in DEVELOPMENT.md.");
         }
 
-        var sns = new AmazonSimpleNotificationServiceClient(new AmazonSimpleNotificationServiceConfig
-        {
-            ServiceURL = awsOptions.ServiceUrl
-        });
+        var iam = new AmazonIdentityManagementServiceClient(
+            new AmazonIdentityManagementServiceConfig().Apply(awsOptions));
 
-        var sqs = new AmazonSQSClient(new AmazonSQSConfig
-        {
-            ServiceURL = awsOptions.ServiceUrl
-        });
+        var sns = new AmazonSimpleNotificationServiceClient(
+            new AmazonSimpleNotificationServiceConfig().Apply(awsOptions));
+
+        var sqs = new AmazonSQSClient(
+            new AmazonSQSConfig().Apply(awsOptions));
 
         while (true)
         {
@@ -294,7 +367,7 @@ if (builder.Environment.IsDevelopment() && engiOptions.DisableEngineIntegration 
 
         while (true)
         {
-            var queues = sqs.ListQueuesAsync("engine-").GetAwaiter().GetResult();
+            var queues = sqs.ListQueuesAsync("graphql-engine-").GetAwaiter().GetResult();
 
             if (queues.QueueUrls.Count == 2)
             {
@@ -305,12 +378,18 @@ if (builder.Environment.IsDevelopment() && engiOptions.DisableEngineIntegration 
             Thread.Sleep(5000);
         }
 
-        var inTopic = sns.FindTopicAsync("engine-in").GetAwaiter().GetResult();
+        var iamRole = iam.ListRolesAsync().GetAwaiter().GetResult()
+            .Roles
+            .First();
+
+        engiOptions.AssumeRoleArn = iamRole.Arn;
+
+        var inTopic = sns.FindTopicAsync("graphql-engine-in.fifo").GetAwaiter().GetResult();
 
         engiOptions.EngineInputTopicArn = inTopic.TopicArn;
-        engiOptions.EngineOutputTopicName = "engine-out";
+        engiOptions.EngineOutputTopicName = "graphql-engine-out.fifo";
 
-        var outQueue = sqs.GetQueueUrlAsync("engine-out").GetAwaiter().GetResult();
+        var outQueue = sqs.GetQueueUrlAsync("graphql-engine-out.fifo").GetAwaiter().GetResult();
 
         engiOptions.EngineOutputQueueUrl = outQueue.QueueUrl;
     });

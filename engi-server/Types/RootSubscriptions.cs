@@ -5,6 +5,7 @@ using Engi.Substrate.Jobs;
 using Engi.Substrate.Server.Types.Engine;
 using GraphQL.Server.Transports.AspNetCore.Errors;
 using GraphQL;
+using Engi.Substrate.Observers;
 using GraphQL.Types;
 using Raven.Client.Documents.Changes;
 using Raven.Client.Documents.Session;

@@ -32,21 +32,70 @@ public class AccountsQuery : ObjectGraphType
         using var session = scope.ServiceProvider.GetRequiredService<IAsyncDocumentSession>();
 
         var referenceIdsByAddress = addresses
-            .ToDictionary(address => address, UserAddressReference.KeyFrom);
+            .Distinct()
+            .ToDictionary(address => address, address =>
+            {
+                try
+                {
+                    var parsedAddress = Address.Parse(address);
 
-        var references = await session.LoadAsync<UserAddressReference>(referenceIdsByAddress.Values);
+                    return UserAddressReference.KeyFrom(parsedAddress);
+                }
+                catch (ArgumentOutOfRangeException ex) when (ex.ParamName == "address")
+                {
+                    // failed to parse, address is not supported
+
+                    return null;
+                }
+            });
+
+        var validAddresses = referenceIdsByAddress.Values
+            .Where(value => value != null)
+            .ToArray();
+
+        var references = await session
+            .LoadAsync<UserAddressReference>(validAddresses,
+                include => include.IncludeDocuments(x => x.UserId));
+
+        var usersById = await session
+            .LoadAsync<User>(references.Values
+                .Where(x => x != null)
+                .Select(x => x.UserId));
 
         return referenceIdsByAddress
-            .Select((addressKeyValuePair) =>
+            .Select(addressKeyValuePair =>
             {
                 var (address, id) = addressKeyValuePair;
-                var result = references[id];
+
+                User? user = null;
+
+                if (id != null
+                    && references.TryGetValue(id, out var reference)
+                    && reference != null)
+                {
+                    user = usersById[reference.UserId];
+                }
 
                 return new AccountExistence
                 {
                     Address = address,
-                    Exists = references.TryGetValue(id, out var reference) && reference != null
+                    Exists = GetResult(id, user)
                 };
             });
+    }
+
+    private static AccountExistenceResult GetResult(string? id, User? user)
+    {
+        if (id == null)
+        {
+            return AccountExistenceResult.UnsupportedAddress;
+        }
+
+        if (user == null)
+        {
+            return AccountExistenceResult.No;
+        }
+
+        return user.EmailConfirmedOn.HasValue ? AccountExistenceResult.Yes : AccountExistenceResult.Unconfirmed;
     }
 }

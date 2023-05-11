@@ -10,6 +10,14 @@ public class User
 
     public string Display { get; set; } = null!;
 
+    public string? ProfileImageUrl { get; set; }
+
+    public UserFreelancerSettings? FreelancerSettings { get; set; }
+
+    public UserBusinessSettings? BusinessSettings { get; set; }
+
+    public UserEmailSettings EmailSettings { get; set; } = new();
+
     public byte[]? KeypairPkcs8 { get; set; }
 
     public List<string> SystemRoles { get; } = new();

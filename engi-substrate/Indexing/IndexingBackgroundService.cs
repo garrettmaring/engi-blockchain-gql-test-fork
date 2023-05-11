@@ -1,19 +1,20 @@
 using System.Collections.Concurrent;
-using System.Net;
 using System.Reactive.Linq;
 using System.Text;
 using Dasync.Collections;
 using Engi.Substrate.Jobs;
 using Engi.Substrate.Metadata.V14;
-using Engi.Substrate.Server.Async;
+using Engi.Substrate.Observers;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using Raven.Client.Documents;
 using Raven.Client.Documents.Subscriptions;
 using Raven.Client.Exceptions;
 using Sentry;
-
 using Constants = Raven.Client.Constants;
 
-namespace Engi.Substrate.Server.Indexing;
+namespace Engi.Substrate.Indexing;
 
 public class IndexingBackgroundService : SubscriptionProcessingBase<ExpandedBlock>
 {
@@ -23,9 +24,9 @@ public class IndexingBackgroundService : SubscriptionProcessingBase<ExpandedBloc
         IDocumentStore store,
         IServiceProvider serviceProvider,
         IHub sentry,
-        IWebHostEnvironment env,
+        IOptions<EngiOptions> engiOptions,
         ILoggerFactory loggerFactory)
-        : base(store, serviceProvider, env, sentry, loggerFactory)
+        : base(store, serviceProvider, sentry, engiOptions, loggerFactory)
     { }
 
     protected override string CreateQuery()
@@ -46,12 +47,11 @@ public class IndexingBackgroundService : SubscriptionProcessingBase<ExpandedBloc
             .OfType<NewHeadChainObserver>()
             .Single();
 
-        Header? previousHeader = null;
-
         headerObservable = headObserver.FinalizedHeaders
             // this Rx sequence makes sure that each handler is awaited before continuing
             .Select(header => Observable.FromAsync(async () =>
             {
+                Logger.LogInformation("Headers finalized {}", header.Number);
                 if (header.Number == 0)
                 {
                     // this can only happen in a genesis, if that, but since it showed up once
@@ -67,6 +67,7 @@ public class IndexingBackgroundService : SubscriptionProcessingBase<ExpandedBloc
 
                     session.Advanced.UseOptimisticConcurrency = true;
 
+                    Logger.LogInformation("Creating expanded block {}", header.Number);
                     var currentBlock = new ExpandedBlock(header);
 
                     await session.StoreAsync(currentBlock);
@@ -79,18 +80,10 @@ public class IndexingBackgroundService : SubscriptionProcessingBase<ExpandedBloc
                     {
                         // we can ignore this, someone else stored it
                     }
-
-                    previousHeader = header;
                 }
                 catch (Exception ex)
                 {
                     Logger.LogError(ex, "Failed to index new header={number}", header.Number);
-
-                    // in the case of an error saving, don't hold up the indexing but
-                    // reset the previousHeader variable so that the next block will
-                    // index the missed ones
-
-                    previousHeader = null;
                 }
             }))
             .Concat()
@@ -109,6 +102,7 @@ public class IndexingBackgroundService : SubscriptionProcessingBase<ExpandedBloc
     protected override async Task ProcessBatchAsync(
         SubscriptionBatch<ExpandedBlock> batch, IServiceProvider serviceProvider)
     {
+        Logger.LogInformation("Processing a batch of blocks");
         var httpClientFactory = serviceProvider.GetRequiredService<IHttpClientFactory>();
 
         var snapshotObserver = serviceProvider
@@ -116,7 +110,9 @@ public class IndexingBackgroundService : SubscriptionProcessingBase<ExpandedBloc
             .OfType<ChainSnapshotObserver>()
             .Single();
 
-        var meta = await snapshotObserver.Metadata;
+        var meta = await snapshotObserver.Metadata
+            // this will timeout if the snapshot observer from the ChainObserverBackgroundService is not running
+            .TimeoutAfter(TimeSpan.FromSeconds(30));
 
         using var session = batch.OpenAsyncSession();
 
@@ -132,24 +128,30 @@ public class IndexingBackgroundService : SubscriptionProcessingBase<ExpandedBloc
         var metadataById = batch.Items
             .ToDictionary(x => x.Id, x => session.Advanced.GetMetadataFor(x.Result));
 
+        Logger.LogInformation("{} blocks to index", batch.Items.Count);
         await batch.Items.ParallelForEachAsync(async doc =>
         {
             var client = new SubstrateClient(httpClientFactory);
 
             var block = doc.Result;
             var previous = block.PreviousId != null ? previousBlocks[block.PreviousId] : null;
+            var metadata = metadataById[doc.Id];
 
             void ConfigureScope(Scope scope)
             {
+                metadata.TryGetValue("attempt", out object? attemptObject);
+
                 scope.SetExtras(new Dictionary<string, object?>
                 {
                     ["number"] = block.Number.ToString(),
-                    ["hash"] = block.Hash ?? string.Empty
+                    ["hash"] = block.Hash ?? string.Empty,
+                    ["attempt"] = (long?) attemptObject
                 });
             }
 
             try
             {
+                Logger.LogInformation("Processing block {}", block.Number);
                 var results = await ProcessBatchItemAsync(block, previous, meta, client);
 
                 foreach (var result in results)
@@ -166,16 +168,12 @@ public class IndexingBackgroundService : SubscriptionProcessingBase<ExpandedBloc
                 Sentry.CaptureException(ex, ConfigureScope);
 
                 // then reschedule a try in 2 seconds
-
-                var metadata = metadataById[doc.Id];
-
+                
                 metadata[Constants.Documents.Metadata.Refresh] = DateTime.UtcNow.AddSeconds(2);
             }
             catch (Exception ex) when (ExceptionUtils.IsTransient(ex))
             {
                 // then reschedule a try
-
-                var metadata = metadataById[doc.Id];
 
                 metadata.TryGetValue("attempt", out object? attemptObject);
 
@@ -212,7 +210,7 @@ public class IndexingBackgroundService : SubscriptionProcessingBase<ExpandedBloc
         await session.SaveChangesAsync();
     }
 
-    private async Task<IEnumerable<object>> ProcessBatchItemAsync(
+    internal static async Task<IEnumerable<object>> ProcessBatchItemAsync(
         ExpandedBlock block,
         ExpandedBlock? previous,
         RuntimeMetadata meta,
@@ -239,6 +237,15 @@ public class IndexingBackgroundService : SubscriptionProcessingBase<ExpandedBloc
                 snapshot.IsCreation = jobIndexable.IsCreation;
 
                 results.Add(snapshot);
+
+                // if job was solved, add a snapshot to the solution
+
+                if(snapshot.Solution != null)
+                {
+                    var solutionSnapshot = new SolutionSnapshot(snapshot.Solution, block);
+
+                    results.Add(solutionSnapshot);
+                }
             }
             else if (indexable is AttemptIndexable attemptIndexable)
             {
@@ -262,7 +269,12 @@ public class IndexingBackgroundService : SubscriptionProcessingBase<ExpandedBloc
                 {
                     var solutionSnapshot = new SolutionSnapshot(solution!, block);
 
-                    results.Add(solutionSnapshot);
+                    // in case it was added from job.S  olution
+
+                    if (!results.Any(x => x is SolutionSnapshot existing && existing.SolutionId == solution!.SolutionId))
+                    {
+                        results.Add(solutionSnapshot);
+                    }
                 }
             }
         }
@@ -279,7 +291,7 @@ public class IndexingBackgroundService : SubscriptionProcessingBase<ExpandedBloc
         return results;
     }
 
-    private async Task<JobSnapshot> RetrieveJobSnapshotAsync(
+    private static async Task<JobSnapshot> RetrieveJobSnapshotAsync(
         ulong jobId,
         ExpandedBlock block,
         SubstrateClient client)
@@ -290,7 +302,7 @@ public class IndexingBackgroundService : SubscriptionProcessingBase<ExpandedBloc
             reader => JobSnapshot.Parse(reader, block), block.Hash!))!;
     }
 
-    private IEnumerable<Indexable> GetIndexables(ExpandedBlock block)
+    private static IEnumerable<Indexable> GetIndexables(ExpandedBlock block)
     {
         foreach (var extrinsic in block.Extrinsics.Where(x => x.IsSuccessful))
         {

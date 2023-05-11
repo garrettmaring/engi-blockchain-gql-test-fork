@@ -1,16 +1,19 @@
+using System.Linq.Expressions;
+using Engi.Substrate.Indexing;
 using Engi.Substrate.Jobs;
-using Engi.Substrate.Server.Indexing;
 using Engi.Substrate.Server.Types;
-using Engi.Substrate.Server.Types.Engine;
 using Engi.Substrate.Server.Types.Github;
 using Engi.Substrate.Server.Types.Validation;
 using GraphQL;
 using GraphQL.Types;
 using Raven.Client.Documents;
 using Raven.Client.Documents.Linq;
+using Raven.Client.Documents.Queries.Facets;
 using Raven.Client.Documents.Queries.Suggestions;
 using Raven.Client.Documents.Session;
 using Sentry;
+
+using User = Engi.Substrate.Identity.User;
 
 namespace Engi.Substrate.Server;
 
@@ -27,8 +30,14 @@ public class RootQuery : ObjectGraphType
         Field<AccountsQuery>("accounts")
             .Resolve(_ => new { });
 
+
         Field<AnalysisQuery>("analysis")
             .Resolve(_ => new { });
+
+        Field<ActivityGraphType>("activity")
+            .Argument<ActivityArgumentsGraphType>("args")
+            .ResolveAsync(GetActivityAsync)
+            .Description("Get the job activity for the last N days.");
 
         Field<AuthQuery>("auth")
             .Resolve(_ => new { });
@@ -39,13 +48,16 @@ public class RootQuery : ObjectGraphType
         Field<EngiHealthGraphType>("health")
             .ResolveAsync(GetHealthAsync);
 
-        Field<JobGraphType>("job")
+        Field<JobDetailsGraphType>("job")
             .Argument<NonNullGraphType<UInt64GraphType>>("id")
             .ResolveAsync(GetJobAsync);
 
         Field<JobsQueryResultGraphType>("jobs")
             .Argument<JobsQueryArgumentsGraphType>("query")
             .ResolveAsync(GetJobsAsync);
+
+        Field<JobAggregatesGraphType>("jobAggregates")
+            .ResolveAsync(GetJobAggregatesAsync);
 
         Field<TransactionsPagedResult>("transactions")
             .Argument<TransactionsPagedQueryArgumentsGraphType>("query")
@@ -70,6 +82,56 @@ public class RootQuery : ObjectGraphType
         {
             return null;
         }
+    }
+
+    private async Task<object?> GetActivityAsync(IResolveFieldContext context)
+    {
+        var args = context.GetOptionalValidatedArgument<ActivityArguments>("args") ?? new();
+
+        await using var scope = context.RequestServices!.CreateAsyncScope();
+
+        using var session = scope.ServiceProvider.GetRequiredService<IAsyncDocumentSession>();
+
+        var queries = new List<(string Day, Lazy<Task<IEnumerable<Job>>> Completed, Lazy<Task<IEnumerable<Job>>> NotCompleted)>();
+
+        foreach(var day in Enumerable.Range(0, args.DayCount)
+            .Select(offset => DateTime.UtcNow.AddDays(-offset).ToString("yyyy-MM-dd")))
+        {
+            var @base = session
+                .Query<JobIndex.Result, JobIndex>()
+                .Where(x => x.UpdatedOn_Date == day)
+                .OrderByDescending(x => x.UpdatedOn_DateTime);
+
+            var completed = @base
+                .Where(x => x.Status == JobStatus.Complete)
+                .Take(args.MaxCompletedCount)
+                .ProjectInto<Job>()
+                .LazilyAsync();
+
+            var notCompleted = @base
+                .Where(x => x.Status.In(JobStatus.Open, JobStatus.Active))
+                .Take(args.MaxNotCompletedCount)
+                .ProjectInto<Job>()
+                .LazilyAsync();
+
+            queries.Add((day, completed, notCompleted));
+        }
+
+        await session.Advanced.Eagerly
+            .ExecuteAllPendingLazyOperationsAsync();
+
+        var items = queries.Select(x => new ActivityDaily
+        {
+            Date = DateTime.ParseExact(x.Day, "yyyy-MM-dd", null),
+            Completed = x.Completed.Value.Result,
+            NotCompleted = x.NotCompleted.Value.Result
+        });
+
+        return new Activity
+        {
+            Items = items
+                .OrderBy(x => x.Date)
+        };
     }
 
     private async Task<object?> GetHealthAsync(IResolveFieldContext context)
@@ -126,14 +188,51 @@ public class RootQuery : ObjectGraphType
 
         var reference = await session
             .LoadAsync<ReduceOutputReference>(JobIndex.ReferenceKeyFrom(jobId),
-                include => include.IncludeDocuments<ReduceOutputReference>(x => x.ReduceOutputs));
+                include => include.IncludeDocuments(x => x.ReduceOutputs));
 
         if (reference == null)
         {
             return null;
         }
 
-        return session.LoadAsync<Job>(reference.ReduceOutputs.First()).Result;
+        var job = await session
+            .LoadAsync<Job>(reference.ReduceOutputs.First(),
+                include => include.IncludeDocuments<JobUserAggregatesIndex.Result>(x => $"JobUserAggregates/{x.Creator}"));
+
+        var creatorAggregatesReference = await session
+            .LoadAsync<ReduceOutputReference>(
+                JobUserAggregatesIndex.Result.ReferenceKeyFrom(job.Creator),
+                include => include.IncludeDocuments(x => x.ReduceOutputs));
+
+        JobUserAggregatesIndex.Result? creatorAggregates = null;
+        User? creator = null;
+
+        if (creatorAggregatesReference?.ReduceOutputs.Any() == true)
+        {
+            creatorAggregates = await session
+                .LoadAsync<JobUserAggregatesIndex.Result>(
+                    creatorAggregatesReference.ReduceOutputs.FirstOrDefault(),
+                    include => include.IncludeDocuments(x => x.UserId));
+
+            if (creatorAggregates?.UserId != null)
+            {
+                creator = await session.LoadAsync<User>(creatorAggregates.UserId);
+            }
+        }
+
+        return new JobDetails
+        {
+            Job = job,
+            CreatorUserInfo = new()
+            {
+                Address = job.Creator,
+                Display = creator?.Display,
+                ProfileImageUrl = creator?.ProfileImageUrl,
+                CreatedOn = creator?.CreatedOn,
+                CreatedJobsCount = creatorAggregates?.CreatedCount ?? 0,
+                SolvedJobsCount = creatorAggregates?.SolvedCount ?? 0
+            }
+        };
     }
 
     private async Task<object?> GetJobsAsync(IResolveFieldContext context)
@@ -146,7 +245,7 @@ public class RootQuery : ObjectGraphType
 
         var query = session
             .Advanced.AsyncDocumentQuery<JobIndex.Result, JobIndex>()
-            .FilterBy(args, out var stats);
+            .Search(args, out var stats);
 
         Lazy<Task<Dictionary<string, SuggestionResult>>>? suggestionsLazy = null;
         
@@ -167,6 +266,33 @@ public class RootQuery : ObjectGraphType
             .Include(x => x.SolutionIds)
             .LazilyAsync();
 
+        var now = DateTime.UtcNow;
+
+        var createdOnRanges = new[]
+        {
+            new { Period = "LastDay", DateTime = now.AddDays(-1).Date },
+            new { Period = "Last15", DateTime = now.AddDays(-15).Date },
+            new { Period = "Last30", DateTime = now.AddDays(-30).Date },
+            new { Period = "LastQuarter", DateTime = now.AddDays(-120).Date },
+            new { Period = "LastYear", DateTime = now.AddYears(-1).Date }
+        };
+
+        var facetsLazy = query
+            .AggregateBy(builder => builder.ByField(x => x.Technologies))
+            .AndAggregateBy(builder => builder.ByField(x => x.Repository_Organization))
+            .AndAggregateBy(new RangeFacet<JobIndex.Result>
+            {
+                Ranges = createdOnRanges
+                    .Select(range =>
+                    {
+                        var dt = range.DateTime;
+                        Expression<Func<JobIndex.Result, bool>> exp = x => x.CreatedOn_DateTime >= dt;
+                        return exp;
+                    })
+                    .ToList()
+            })
+            .ExecuteLazyAsync();
+
         await session.Advanced.Eagerly
             .ExecuteAllPendingLazyOperationsAsync();
 
@@ -183,8 +309,40 @@ public class RootQuery : ObjectGraphType
         return new JobsQueryResult
         {
             Result = new PagedResult<Job>(resultsLazy.Value.Result, stats.LongTotalResults),
-            Suggestions = suggestionsLazy?.Value.Result.Values.First().Suggestions.ToArray()
+            Suggestions = suggestionsLazy?.Value.Result.Values.First().Suggestions.ToArray(),
+            Facets = new()
+            {
+                CreatedOnPeriod = new FacetResult
+                {
+                    Name = nameof(Job.CreatedOn),
+                    Values = createdOnRanges
+                        .Select((range, index) => new FacetValueExtended
+                        {
+                            Range = range.Period,
+                            Value = range.DateTime.ToString("o"),
+                            Count = facetsLazy.Value.Result[nameof(JobIndex.Result.CreatedOn_DateTime)].Values[index].Count
+                        })
+                        .Cast<FacetValue>()
+                        .ToList()
+                },
+                Technologies = facetsLazy.Value.Result[nameof(Job.Technologies)],
+                Organization = facetsLazy.Value.Result[nameof(JobIndex.Result.Repository_Organization)]
+            }
         };
+    }
+
+    private async Task<object?> GetJobAggregatesAsync(IResolveFieldContext context)
+    {
+        await using var scope = context.RequestServices!.CreateAsyncScope();
+
+        using var session = scope.ServiceProvider.GetRequiredService<IAsyncDocumentSession>();
+
+        var aggregates = await session
+            .Query<JobAggregateIndex.Result, JobAggregateIndex>()
+            .ProjectInto<JobAggregateIndex.Result>()
+            .FirstOrDefaultAsync();
+
+        return aggregates ?? new JobAggregateIndex.Result();
     }
 
     private async Task<object?> GetTransactionsAsync(IResolveFieldContext context)

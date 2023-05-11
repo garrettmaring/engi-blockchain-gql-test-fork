@@ -1,25 +1,34 @@
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using Raven.Client.Documents;
 using Raven.Client.Documents.Subscriptions;
 using Raven.Client.Exceptions.Documents.Subscriptions;
 using Sentry;
 
-namespace Engi.Substrate.Server;
+namespace Engi.Substrate;
 
-public abstract class SubscriptionProcessingBase<T> : BackgroundService where T : class
+public abstract class SubscriptionProcessingBase<T> : BackgroundService
+    where T : class
 {
     protected SubscriptionProcessingBase(
         IDocumentStore store,
         IServiceProvider serviceProvider,
-        IWebHostEnvironment env,
         IHub sentry,
+        IOptions<EngiOptions> engiOptions,
         ILoggerFactory loggerFactory)
     {
+        Name = $"SubscriptionProcessor<{GetType().Name}>";
+
         Store = store;
         ServiceProvider = serviceProvider;
         Logger = loggerFactory.CreateLogger(GetType());
         Sentry = sentry;
-        ProcessConcurrently = !env.IsDevelopment() && !env.IsEnvironment("CI");
+        ProcessConcurrently = engiOptions.Value.ProcessRavenSubscriptionsConcurrently;
     }
+
+    protected string Name { get; init; }
 
     protected IDocumentStore Store { get; init; }
 
@@ -39,9 +48,7 @@ public abstract class SubscriptionProcessingBase<T> : BackgroundService where T 
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        string name = $"SubscriptionProcessor<{GetType().Name}>";
-
-        var workerOptions = new SubscriptionWorkerOptions(name)
+        var workerOptions = new SubscriptionWorkerOptions(Name)
         {
             Strategy = ProcessConcurrently 
                 ? SubscriptionOpeningStrategy.Concurrent 
@@ -57,7 +64,7 @@ public abstract class SubscriptionProcessingBase<T> : BackgroundService where T 
 
         string query = CreateQuery();
 
-        await CreateOrUpdateAsync(name, query);
+        await CreateOrUpdateAsync(Name, query);
 
         await InitializeAsync();
         
@@ -193,7 +200,7 @@ public abstract class SubscriptionProcessingBase<T> : BackgroundService where T 
     {
         try
         {
-            throw new InvalidOperationException("Subscription processing was terminated.", inner);
+            throw new SubscriptionProcessingTerminatedException(Name, inner);
         }
         catch (Exception ex)
         {

@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Amazon.Runtime;
 using Amazon.SQS;
 using Amazon.SQS.Model;
 using Engi.Substrate.Jobs;
@@ -11,39 +12,34 @@ namespace Engi.Substrate.Server.Async;
 public class EngineResponseDequeueService : BackgroundService
 {
     private readonly IDocumentStore store;
+    private readonly Func<Task<AWSCredentials>> credentialsFactory;
     private readonly ILogger logger;
     private readonly AwsOptions awsOptions;
     private readonly EngiOptions engiOptions;
 
-    private static readonly JsonSerializerOptions MessageSerializationOptions = new()
-    {
-        PropertyNamingPolicy = JsonNamingPolicy.CamelCase
-    };
-
     public EngineResponseDequeueService(
         IDocumentStore store,
+        Func<Task<AWSCredentials>> credentialsFactory,
         ILogger<EngineResponseDequeueService> logger,
         IOptions<AwsOptions> awsOptions,
         IOptions<EngiOptions> engiOptions)
     {
         this.store = store;
+        this.credentialsFactory = credentialsFactory;
         this.logger = logger;
         this.awsOptions = awsOptions.Value;
         this.engiOptions = engiOptions.Value;
     }
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        var config = new AmazonSQSConfig();
-
-        if(awsOptions.ServiceUrl != null)
-        {
-            config.ServiceURL = awsOptions.ServiceUrl;
-        }
-
-        var sqs = new AmazonSQSClient(config);
-
         while (!stoppingToken.IsCancellationRequested)
         {
+            var credentials = await credentialsFactory();
+
+            var sqs = new AmazonSQSClient(credentials,
+                new AmazonSQSConfig().Apply(awsOptions));
+
             ReceiveMessageResponse batch;
 
             try
@@ -180,7 +176,7 @@ public class EngineResponseDequeueService : BackgroundService
         {
             var result = EngineJson.Deserialize<EngineAnalysisResult>(executionResult.Stdout);
 
-            analysis.Language = result.Language;
+            analysis.Technologies = result.Technologies;
             analysis.Files = result.Files;
             analysis.Complexity = result.Complexity;
             analysis.Tests = result.Tests;
@@ -188,4 +184,9 @@ public class EngineResponseDequeueService : BackgroundService
 
         analysis.ProcessedOn = DateTime.UtcNow;
     }
+
+    private static readonly JsonSerializerOptions MessageSerializationOptions = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase
+    };
 }

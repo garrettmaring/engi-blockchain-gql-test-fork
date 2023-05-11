@@ -54,12 +54,10 @@ First set the relevant env vars:
 # Linux/MacOS
 export AWS_ACCESS_KEY_ID="test"
 export AWS_SECRET_ACCESS_KEY="test"
-export AWS_DEFAULT_REGION="us-west-2"
 
 # Windows Powershell
 $env:AWS_ACCESS_KEY_ID="test"
 $env:AWS_SECRET_ACCESS_KEY="test"
-$env:AWS_DEFAULT_REGION="us-west-2"
 ```
 
 Start localstack:
@@ -113,6 +111,8 @@ Hints:
 disable indexing by setting `Engi:DisableChainObserver = true` in `appsettings.json`.
 
 ## Running the tests
+
+First, [https://docs.aws.amazon.com/cli/latest/reference/ecr/get-login-password.html](authenticate ECR image download service.)
 
 Tests include both unit and integrations tests.
 

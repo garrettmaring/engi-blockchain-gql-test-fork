@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using Amazon.Runtime;
 using Amazon.SimpleNotificationService;
 using Amazon.SimpleNotificationService.Model;
 using Engi.Substrate.Jobs;
@@ -13,24 +14,21 @@ namespace Engi.Substrate.Server.Async;
 
 public class QueueEngineRequestCommandService : SubscriptionProcessingBase<QueueEngineRequestCommand>
 {
-    private static readonly JsonSerializerOptions SerializerOptions = new()
-    {
-        PropertyNamingPolicy = JsonNamingPolicy.CamelCase
-    };
-
+    private readonly Func<Task<AWSCredentials>> credentialsFactory;
     private readonly AwsOptions awsOptions;
     private readonly EngiOptions engiOptions;
 
     public QueueEngineRequestCommandService(
         IDocumentStore store,
         IServiceProvider serviceProvider,
-        IWebHostEnvironment env,
+        Func<Task<AWSCredentials>> credentialsFactory,
         IHub sentry,
         IOptions<AwsOptions> awsOptions,
         IOptions<EngiOptions> engiOptions,
         ILoggerFactory loggerFactory)
-        : base(store, serviceProvider, env, sentry, loggerFactory)
+        : base(store, serviceProvider, sentry, engiOptions, loggerFactory)
     {
+        this.credentialsFactory = credentialsFactory;
         this.awsOptions = awsOptions.Value;
         this.engiOptions = engiOptions.Value;
     }
@@ -48,14 +46,10 @@ public class QueueEngineRequestCommandService : SubscriptionProcessingBase<Queue
 
     protected override async Task ProcessBatchAsync(SubscriptionBatch<QueueEngineRequestCommand> batch, IServiceProvider serviceProvider)
     {
-        var config = new AmazonSimpleNotificationServiceConfig();
+        var credentials = await credentialsFactory();
 
-        if(awsOptions.ServiceUrl != null)
-        {
-            config.ServiceURL = awsOptions.ServiceUrl;
-        }
-
-        var client = new AmazonSimpleNotificationServiceClient(config);
+        var client = new AmazonSimpleNotificationServiceClient(credentials,
+            new AmazonSimpleNotificationServiceConfig().Apply(awsOptions));
 
         using var session = batch.OpenAsyncSession();
 
@@ -123,4 +117,9 @@ public class QueueEngineRequestCommandService : SubscriptionProcessingBase<Queue
 
         return Hex.GetString(result);
     }
+
+    private static readonly JsonSerializerOptions SerializerOptions = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase
+    };
 }

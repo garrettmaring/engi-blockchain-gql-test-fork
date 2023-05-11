@@ -13,7 +13,8 @@ public class CreateJobArguments : IExtrinsic
     [Range(500, ulong.MaxValue)]
     public ulong Funding { get; init; }
 
-    public Language Language { get; init; }
+    [NotNullOrEmptyCollection]
+    public Technology[] Technologies { get; init; } = Array.Empty<Technology>();
 
     [Required, HttpUrl]
     public string RepositoryUrl { get; init; } = null!;
@@ -37,20 +38,21 @@ public class CreateJobArguments : IExtrinsic
         return new Func<Field, PortableType, PortableType?, bool>[]
         {
             (field, type, innerType) => field.Name == "funding" && type.Definition is CompactTypeDefinition && innerType!.FullName == "u128",
-            (field, type, _) => field.Name == "language" && type.Definition is VariantTypeDefinition,
+            (field, type, _) => field.Name == "technologies" && type.Definition is SequenceTypeDefinition,
             (field, _, _) => field.Name == "repository_url",
             (field, _, _) => field.Name == "branch_name",
             (field, _, _) => field.Name == "commit_hash",
-            (field, _, innerType) => field.Name == "tests" && innerType!.Definition is CompositeTypeDefinition c && c.Fields.Count == 3,
+            (field, _, innerType) => field.Name == "tests" && innerType!.Definition is CompositeTypeDefinition { Fields.Count: 3 },
             (field, _, _) => field.Name == "name",
-            (field, type, _) => field.Name == "files_requirement" && type.Definition is TupleTypeDefinition t && t.Fields.Length == 3
+            (field, type, _) => field.Name == "files_requirement" && type is { FullName: "Option", Params.Length: 1 }
+                                                                  && type.Params[0].Type!.Reference!.Definition is TupleTypeDefinition { Fields.Length: 3 }
         };
     }
 
     public void Serialize(ScaleStreamWriter writer, RuntimeMetadata meta)
     {
         writer.WriteCompact(Funding);
-        writer.Write(Language);
+        writer.Write(Technologies);
         writer.Write(RepositoryUrl);
         writer.Write(BranchName);
         writer.Write(CommitHash);

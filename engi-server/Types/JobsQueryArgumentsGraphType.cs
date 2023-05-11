@@ -21,14 +21,23 @@ public class JobsQueryArgumentsGraphType : OrderedQueryArgumentsGraphType<JobsQu
         Field(x => x.Search, nullable: true)
             .Description("Search terms to query for in; fields indexed: chain id, name, repository. The query is treated as separated words and the last word is treated as `startsWith`.");
 
-        Field(x => x.Language, nullable: true, type: typeof(ListGraphType<EnumerationGraphType<Language>>))
-            .Description("Filter by one or more job languages.");
+        Field(x => x.Technologies, nullable: true, type: typeof(ListGraphType<EnumerationGraphType<Technology>>))
+            .Description("Filter by one or more job technologies.");
 
         Field(x => x.MinFunding, nullable: true, type: typeof(UInt128GraphType))
             .Description("The minimum funding to search for (inclusive).");
 
         Field(x => x.MaxFunding, nullable: true, type: typeof(UInt128GraphType))
             .Description("The maximum funding to search for (inclusive).");
+
+        Field(x => x.SolvedBy, nullable: true, type: typeof(ListGraphType<StringGraphType>))
+            .Description("Filter by one or more addresses who posted solutions to this job.");
+
+        Field(x => x.CreatedOrSolvedBy, nullable: true)
+            .Description("Filter jobs by an address which can appear as creator or solver.");
+
+        Field(x => x.RepositoryFullName, nullable: true)
+            .Description("The repository fullname to search for. e.g. for https://github.com/engi-network/blockchain, 'engi-network/blockchain'.");
 
         Field(x => x.RepositoryOrganization, nullable: true)
             .Description("The repository organization to search for. e.g. for https://github.com/engi-network/blockchain, 'engi-network'.");

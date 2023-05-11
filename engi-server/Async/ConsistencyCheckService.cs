@@ -1,4 +1,6 @@
-using Engi.Substrate.Server.Indexing;
+using Engi.Substrate.Indexing;
+using Engi.Substrate.Observers;
+using Microsoft.Extensions.Options;
 using Raven.Client.Documents;
 using Raven.Client.Documents.Commands.Batches;
 using Raven.Client.Documents.Operations;
@@ -13,9 +15,16 @@ namespace Engi.Substrate.Server.Async;
 
 public class ConsistencyCheckService : SubscriptionProcessingBase<ConsistencyCheckCommand>
 {
-    public ConsistencyCheckService(IDocumentStore store, IServiceProvider serviceProvider, IWebHostEnvironment env, IHub sentry, ILoggerFactory loggerFactory)
-        : base(store, serviceProvider, env, sentry, loggerFactory)
+    public ConsistencyCheckService(
+        IDocumentStore store,
+        IServiceProvider serviceProvider,
+        IHub sentry,
+        IOptions<EngiOptions> engiOptions,
+        ILoggerFactory loggerFactory)
+        : base(store, serviceProvider, sentry, engiOptions, loggerFactory)
     {
+        // should never be processed concurrently
+
         ProcessConcurrently = false;
     }
 
@@ -34,9 +43,31 @@ from ConsistencyCheckCommands as c where filter(c)
     {
         using var session = Store.OpenAsyncSession();
 
+        // if someone else is working on the document, leave it alone
+
         session.Advanced.UseOptimisticConcurrency = true;
 
-        await session.StoreAsync(new ConsistencyCheckCommand());
+        var command = await session
+            .LoadAsync<ConsistencyCheckCommand>(
+                ConsistencyCheckCommand.Key);
+
+        if (command == null)
+        {
+            command = new ConsistencyCheckCommand();
+
+            await session.StoreAsync(command);
+        }
+        else
+        {
+            var metadata = session.Advanced.GetMetadataFor(command);
+
+            // make sure there is a refresh value
+
+            if (!metadata.ContainsKey(Constants.Documents.Metadata.Refresh))
+            {
+                metadata[Constants.Documents.Metadata.Refresh] = DateTime.UtcNow.AddMinutes(15);
+            }
+        }
 
         try
         {
@@ -51,9 +82,17 @@ from ConsistencyCheckCommands as c where filter(c)
     protected override async Task ProcessBatchAsync(SubscriptionBatch<ConsistencyCheckCommand> batch, IServiceProvider serviceProvider)
     {
         using var session = batch.OpenAsyncSession();
+        Logger.LogInformation("Starting Consistency Check");
+
+        // if the consistency check is running but another process modifies the document
+        // we want to allow the service to replace any changes (most likely made by nodes
+        // executing InitializeAsync)
+
+        session.Advanced.UseOptimisticConcurrency = false;
 
         foreach (var item in batch.Items)
         {
+            Logger.LogInformation("Executing consistency check command");
             var command = item.Result;
 
             var headerObserver = serviceProvider.GetServices<IChainObserver>()
@@ -62,9 +101,12 @@ from ConsistencyCheckCommands as c where filter(c)
 
             if (headerObserver.LastFinalizedHeader != null)
             {
+                Logger.LogInformation("Got a new finalized header to process");
                 command.LastRecovered = await EnsureIndexingConsistencyAsync(headerObserver.LastFinalizedHeader.Number);
 
                 command.LastExecutedOn = DateTime.UtcNow;
+            } else {
+                Logger.LogInformation("No new finalized headers to process");
             }
 
             var meta = session.Advanced.GetMetadataFor(command);
@@ -78,6 +120,7 @@ from ConsistencyCheckCommands as c where filter(c)
     private async Task<long> EnsureIndexingConsistencyAsync(ulong toInclusive)
     {
         long recovered = 0;
+        Logger.LogInformation("Indexing up to block {}", toInclusive);
 
         try
         {
@@ -91,7 +134,7 @@ from ConsistencyCheckCommands as c where filter(c)
         }
         catch (Exception ex)
         {
-            Sentry.CaptureException(ex);
+            Logger.LogError(ex, "Failed while executing consistency check.");
         }
 
         return recovered;
@@ -126,6 +169,7 @@ from ConsistencyCheckCommands as c where filter(c)
         {
             return 0;
         }
+        Logger.LogInformation("Creating entries for missing keys {}", missingKeys.Length);
 
         foreach (var key in missingKeys)
         {

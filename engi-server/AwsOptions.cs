@@ -1,3 +1,5 @@
+using System.ComponentModel.DataAnnotations;
+
 namespace Engi.Substrate.Server;
 
 public class AwsOptions
@@ -7,4 +9,10 @@ public class AwsOptions
     /// Only allowed in Development environment, for safety reasons.
     /// </summary>
     public string? ServiceUrl { get; set; }
+
+    /// <summary>
+    /// Bucket name for website storage.
+    /// </summary>
+    [Required]
+    public string BucketName { get; set; } = null!;
 }

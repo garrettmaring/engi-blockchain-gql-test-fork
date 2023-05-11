@@ -4,9 +4,17 @@ namespace Engi.Substrate.Server.Types;
 
 public class CurrentUserInfo
 {
+    public string Email { get; set; } = null!;
+
     public string Display { get; set; } = null!;
 
-    public string Email { get; set; } = null!;
+    public string? ProfileImageUrl { get; set; }
+
+    public UserFreelancerSettings? FreelancerSettings { get; set; }
+
+    public UserBusinessSettings? BusinessSettings { get; set; }
+
+    public UserEmailSettings EmailSettings { get; set; } = null!;
 
     public DateTime CreatedOn { get; set; }
 
@@ -16,8 +24,12 @@ public class CurrentUserInfo
     {
         return new CurrentUserInfo
         {
-            Display = user.Display,
             Email = user.Email,
+            Display = user.Display,
+            ProfileImageUrl = user.ProfileImageUrl,
+            FreelancerSettings = user.FreelancerSettings,
+            BusinessSettings = user.BusinessSettings,
+            EmailSettings = user.EmailSettings,
             CreatedOn = user.CreatedOn,
             GithubEnrollments = user.GithubEnrollments.Values.ToArray()
         };

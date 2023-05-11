@@ -1,6 +1,7 @@
 using System.Net.Sockets;
 using System.Net.WebSockets;
 using System.Text.Json;
+using Engi.Substrate.Observers;
 using Engi.Substrate.WebSockets;
 using Microsoft.Extensions.Options;
 
@@ -92,10 +93,12 @@ public class ChainObserverBackgroundService : BackgroundService
                                 unprocessedQueue.Add(response);
                             }
 
+                            logger.LogInformation("Observing process sub {}", observer.GetType());
                             foreach (var response in unprocessedQueue)
                             {
                                 await ProcessAsync(response);
                             }
+                            logger.LogInformation("Done Observing process sub {}", observer.GetType());
                         }
                         else
                         {
@@ -112,10 +115,12 @@ public class ChainObserverBackgroundService : BackgroundService
 
                 while (connection.IsOpen)
                 {
+                    logger.LogInformation("Connection still open");
                     var response = await connection.ReadResponseAsync(cancellation);
 
                     await ProcessAsync(response);
                 }
+                logger.LogInformation("Connection closed");
             }
             catch (OperationCanceledException)
                 when (cancellation.IsCancellationRequested)
@@ -152,6 +157,7 @@ public class ChainObserverBackgroundService : BackgroundService
 
         if (response.Id != null)
         {
+            logger.LogInformation("Got non-sub response to handle {}", response);
             bool found = requestRoutes.Remove(response.Id.Value, out var state);
 
             if (!found)
@@ -176,6 +182,7 @@ public class ChainObserverBackgroundService : BackgroundService
 
             // pass to observer
 
+            logger.LogInformation("non-Subservising response");
             await state.Observer.ObserveAsync(state.Request, response);
         }
         else
@@ -183,6 +190,7 @@ public class ChainObserverBackgroundService : BackgroundService
             // if not id, it must be a response to a sub
 
             string? subscriptionId = response.Parameters!.SubscriptionId;
+            logger.LogInformation("Got sub response to handle {} -- {}", subscriptionId, response);
 
             if (string.IsNullOrEmpty(subscriptionId))
             {
@@ -204,6 +212,7 @@ public class ChainObserverBackgroundService : BackgroundService
                     $"Couldn't match observer for subscription id={response.Parameters.SubscriptionId}.");
             }
 
+            logger.LogInformation("Observising response");
             await state!.Observer.ObserveAsync(state.Request, response);
         }
     }

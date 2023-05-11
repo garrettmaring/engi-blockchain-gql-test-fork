@@ -10,7 +10,7 @@ public class Job
 
     public Repository Repository { get; init; } = null!;
 
-    public Language Language { get; init; }
+    public Technology[] Technologies { get; init; } = Array.Empty<Technology>();
 
     public string Name { get; init; } = null!;
 
@@ -21,6 +21,8 @@ public class Job
     public Solution? Solution { get; init; }
 
     public int AttemptCount { get; init; }
+
+    public string[] SolvedBy { get; set; } = null!;
 
     public int SolutionUserCount { get; set; }
 
@@ -34,23 +36,7 @@ public class Job
 
     public BlockReference UpdatedOn { get; set; } = null!;
 
-    public JobStatus Status
-    {
-        get
-        {
-            if (Solution != null)
-            {
-                return JobStatus.Complete;
-            }
-
-            if (AttemptCount > 0)
-            {
-                return JobStatus.Active;
-            }
-
-            return JobStatus.Open;
-        }
-    }
+    public JobStatus Status { get; set; }
 
     private int CountPassedTests(Solution solution)
     {

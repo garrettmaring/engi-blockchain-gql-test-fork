@@ -9,7 +9,6 @@ public class JobGraphType : ObjectGraphType<Job>
     {
         Description = "An ENGI job.";
 
-        // TODO: https://github.com/graphql-dotnet/graphql-dotnet/issues/3303
         Field("id", x => x.JobId, type: typeof(IdGraphType))
             .Description("The job id on the chain.");
         Field(x => x.Creator)
@@ -18,8 +17,8 @@ public class JobGraphType : ObjectGraphType<Job>
             .Description("The funding amount.");
         Field(x => x.Repository, type: typeof(RepositoryGraphType))
             .Description("The job's repository information (url, branch, commit hash).");
-        Field(x => x.Language)
-            .Description("The principal language of the repository.");
+        Field(x => x.Technologies)
+            .Description("The principal technology of the repository.");
         Field(x => x.Name)
             .Description("The job name.");
         Field(x => x.Tests, type: typeof(ListGraphType<TestGraphType>))

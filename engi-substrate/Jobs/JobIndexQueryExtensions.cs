@@ -5,7 +5,7 @@ namespace Engi.Substrate.Jobs;
 
 public static class JobIndexQueryExtensions
 {
-    public static IAsyncDocumentQuery<JobIndex.Result> FilterBy(
+    public static IAsyncDocumentQuery<JobIndex.Result> Search(
         this IAsyncDocumentQuery<JobIndex.Result> query,
         JobsQueryArguments? args,
         out QueryStatistics stats)
@@ -36,10 +36,10 @@ public static class JobIndexQueryExtensions
                 .Search(x => x.Query, $"{args.Search}*", @operator: SearchOperator.And);
         }
 
-        if (args.Language != null)
+        if (args.Technologies != null)
         {
             query = query
-                .WhereIn(x => x.Language, args.Language);
+                .ContainsAny(x => x.Technologies, args.Technologies);
         }
 
         if (args.MinFunding != null && args.MaxFunding != null)
@@ -63,6 +63,22 @@ public static class JobIndexQueryExtensions
         {
             query = query
                 .ContainsAny(x => x.SolvedBy, args.SolvedBy);
+        }
+
+        if (args.CreatedOrSolvedBy != null)
+        {
+            query = query
+                .OpenSubclause()
+                .WhereEquals(x => x.Creator, args.CreatedOrSolvedBy)
+                .OrElse()
+                .ContainsAny(x => x.SolvedBy, new[] { args.CreatedOrSolvedBy })
+                .CloseSubclause();
+        }
+
+        if (args.RepositoryFullName != null)
+        {
+            query = query
+                .WhereIn(x => x.Repository_FullName, args.RepositoryFullName);
         }
 
         if (args.RepositoryOrganization != null)
@@ -98,10 +114,10 @@ public static class JobIndexQueryExtensions
             .Take(args.Limit);
     }
 
-    public static IAsyncDocumentQuery<JobIndex.Result> FilterBy(
+    public static IAsyncDocumentQuery<JobIndex.Result> Search(
         this IAsyncDocumentQuery<JobIndex.Result> query,
         JobsQueryArguments? args)
     {
-        return FilterBy(query, args, out var _);
+        return Search(query, args, out _);
     }
 }
