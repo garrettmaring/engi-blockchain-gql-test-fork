@@ -117,19 +117,22 @@ public class EngineResponseDequeueService : BackgroundService
                     }
                     else if(identifiedObject is JobAttemptedSnapshot attemptSnapshot)
                     {
-                        if(executionResult.ReturnCode != 0)
+                        if (executionResult.ReturnCode != 0)
                         {
-                            throw new InvalidOperationException("Engine returned non-zero return code, not sure how to proceed.");
+                            // TODO: should we capture the error in ravendb?
+                            attemptSnapshot.Failed = true;
                         }
-
-                        var rawResult = JsonSerializer.Deserialize<JsonElement>(executionResult.Stdout);
-                        var attempt = rawResult.GetProperty("attempt");
-
-                        await session.StoreAsync(new SolveJobCommand
+                        else
                         {
-                            JobAttemptedSnapshotId = attemptSnapshot.Id,
-                            EngineResult = EngineJson.Deserialize<EngineAttemptResult>(attempt)
-                        });
+                            var rawResult = JsonSerializer.Deserialize<JsonElement>(executionResult.Stdout);
+                            var attempt = rawResult.GetProperty("attempt");
+
+                            await session.StoreAsync(new SolveJobCommand
+                            {
+                                JobAttemptedSnapshotId = attemptSnapshot.Id,
+                                EngineResult = EngineJson.Deserialize<EngineAttemptResult>(attempt)
+                            });
+                        }
                     }
                     else
                     {

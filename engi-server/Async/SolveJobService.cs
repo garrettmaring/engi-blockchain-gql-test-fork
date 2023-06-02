@@ -87,7 +87,14 @@ from SolveJobCommands as c where filter(c) include c.JobAttemptedSnapshotId
     {
         var account = await client.GetSystemAccountAsync(sudoer.Address);
 
-        var attempt = await session.LoadAsync<JobAttemptedSnapshot>(command.JobAttemptedSnapshotId);
+        var attempt = session.Query<JobAttemptedSnapshot>()
+            .Where(x => x.DispatchedOn != null && !x.Failed)
+            .OrderBy(x => x.DispatchedOn)
+            .First();
+
+        if (attempt.Id != command.JobAttemptedSnapshotId) {
+            return;
+        }
 
         ulong solutionId = BitConverter.ToUInt64(RandomNumberGenerator.GetBytes(8));
 
