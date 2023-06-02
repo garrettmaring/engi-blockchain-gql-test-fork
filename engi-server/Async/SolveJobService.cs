@@ -6,6 +6,7 @@ using Raven.Client.Documents;
 using Raven.Client.Documents.Session;
 using Raven.Client.Documents.Subscriptions;
 using Sentry;
+using Constants = Raven.Client.Constants;
 
 namespace Engi.Substrate.Server.Async;
 
@@ -31,7 +32,7 @@ public class SolveJobService : SubscriptionProcessingBase<SolveJobCommand>
         return
 @"
 declare function filter(b) {
-    return b.ProcessedOn === null && b.SentryId === null
+    return b.ProcessedOn === null && b.SentryId === null && !c['@metadata'].hasOwnProperty('@refresh');
 }
 
 from SolveJobCommands as c where filter(c) include c.JobAttemptedSnapshotId
@@ -93,6 +94,8 @@ from SolveJobCommands as c where filter(c) include c.JobAttemptedSnapshotId
             .First();
 
         if (attempt.Id != command.JobAttemptedSnapshotId) {
+            var metadata = session.Advanced.GetMetadataFor(attempt);
+            metadata[Constants.Documents.Metadata.Refresh] = DateTime.UtcNow.AddSeconds(2);
             return;
         }
 
@@ -118,6 +121,7 @@ from SolveJobCommands as c where filter(c) include c.JobAttemptedSnapshotId
             new SignedExtrinsicArguments<SudoCallArguments>(
                 sudoer, sudoArgs, account, ExtrinsicEra.CreateMortal(chainState.LatestFinalizedHeader, 55), chainState, 0), chainState.Metadata);
 
+        attempt.Completed = true;
         command.SolutionId = solutionId;
         command.ResultHash = result;
         command.ProcessedOn = DateTime.UtcNow;
