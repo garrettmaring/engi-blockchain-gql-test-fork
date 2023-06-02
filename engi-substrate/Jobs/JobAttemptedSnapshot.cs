@@ -8,6 +8,8 @@ public class JobAttemptedSnapshot : IBlockSnapshot, IDispatched
 
     public ulong AttemptId { get; set; }
 
+    public bool Completed { get; set; } = false;
+
     public bool Failed { get; set; } = false;
 
     public ulong JobId { get; set; }

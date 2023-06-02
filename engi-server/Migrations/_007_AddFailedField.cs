@@ -10,6 +10,7 @@ public class _007_AddFailedField : Migration
         PatchCollection(@"
             from JobAttemptedSnapshots
             update {
+                this.Completed = true
                 this.Failed = false
             }
         ");

@@ -88,7 +88,7 @@ from SolveJobCommands as c where filter(c) include c.JobAttemptedSnapshotId
         var account = await client.GetSystemAccountAsync(sudoer.Address);
 
         var attempt = session.Query<JobAttemptedSnapshot>()
-            .Where(x => x.DispatchedOn != null && !x.Failed)
+            .Where(x => x.DispatchedOn != null && !x.Failed && !x.Completed)
             .OrderBy(x => x.DispatchedOn)
             .First();
 

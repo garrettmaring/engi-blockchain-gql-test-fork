@@ -117,7 +117,9 @@ public class EngineResponseDequeueService : BackgroundService
                     }
                     else if(identifiedObject is JobAttemptedSnapshot attemptSnapshot)
                     {
-                        if (executionResult.ReturnCode != 0)
+                        attemptSnapshot.Completed = true;
+
+                        if(executionResult.ReturnCode != 0)
                         {
                             // TODO: should we capture the error in ravendb?
                             attemptSnapshot.Failed = true;
