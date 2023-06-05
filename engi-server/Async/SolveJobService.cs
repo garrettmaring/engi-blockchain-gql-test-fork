@@ -88,17 +88,19 @@ from SolveJobCommands as c where filter(c) include c.JobAttemptedSnapshotId
     {
         var account = await client.GetSystemAccountAsync(sudoer.Address);
 
-        var attempt = session.Query<JobAttemptedSnapshot>()
-            .Where(x => x.DispatchedOn != null && !x.Failed && !x.Completed)
+        var attempts = await session.Query<JobAttemptedSnapshot>()
+            .Where(x => x.DispatchedOn != null && !x.Completed && x.JobId == command.JobId)
             .OrderBy(x => x.DispatchedOn)
-            .First();
+            .Take(1)
+            .ToListAsync();
 
-        if (attempt.Id != command.JobAttemptedSnapshotId) {
-            var metadata = session.Advanced.GetMetadataFor(attempt);
+        if (attempts.Count == 0 || attempts[0].Id != command.JobAttemptedSnapshotId) {
+            var metadata = session.Advanced.GetMetadataFor(command);
             metadata[Constants.Documents.Metadata.Refresh] = DateTime.UtcNow.AddSeconds(2);
             return;
         }
 
+        var attempt = attempts[0];
         ulong solutionId = BitConverter.ToUInt64(RandomNumberGenerator.GetBytes(8));
 
         var solveJobArgs = new SolveJobArguments
@@ -117,13 +119,19 @@ from SolveJobCommands as c where filter(c) include c.JobAttemptedSnapshotId
 
         var sudoArgs = new SudoCallArguments(solveJobArgs);
 
-        var result = await client.AuthorSubmitExtrinsicAsync(
-            new SignedExtrinsicArguments<SudoCallArguments>(
-                sudoer, sudoArgs, account, ExtrinsicEra.CreateMortal(chainState.LatestFinalizedHeader, 55), chainState, 0), chainState.Metadata);
+        try
+        {
+            var result = await client.AuthorSubmitExtrinsicAsync(
+                new SignedExtrinsicArguments<SudoCallArguments>(
+                    sudoer, sudoArgs, account, ExtrinsicEra.CreateMortal(chainState.LatestFinalizedHeader, 55), chainState, 0), chainState.Metadata);
 
-        attempt.Completed = true;
-        command.SolutionId = solutionId;
-        command.ResultHash = result;
-        command.ProcessedOn = DateTime.UtcNow;
+            command.SolutionId = solutionId;
+            command.ResultHash = result;
+            command.ProcessedOn = DateTime.UtcNow;
+        }
+        finally
+        {
+            attempt.Completed = true;
+        }
     }
 }

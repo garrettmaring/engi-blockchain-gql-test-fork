@@ -117,10 +117,10 @@ public class EngineResponseDequeueService : BackgroundService
                     }
                     else if(identifiedObject is JobAttemptedSnapshot attemptSnapshot)
                     {
-                        if(executionResult.ReturnCode != 0)
+                        if(executionResult.Returncode != 0)
                         {
-                            // TODO: should we capture the error in ravendb?
-                            attemptSnapshot.Failed = true;
+                            attemptSnapshot.Completed = true;
+                            attemptSnapshot.ErrorMessage = executionResult;
                         }
                         else
                         {
@@ -130,6 +130,7 @@ public class EngineResponseDequeueService : BackgroundService
                             await session.StoreAsync(new SolveJobCommand
                             {
                                 JobAttemptedSnapshotId = attemptSnapshot.Id,
+                                JobId = attemptSnapshot.JobId,
                                 EngineResult = EngineJson.Deserialize<EngineAttemptResult>(attempt)
                             });
                         }
@@ -178,7 +179,7 @@ public class EngineResponseDequeueService : BackgroundService
     {
         analysis.ExecutionResult = executionResult;
 
-        analysis.Status = analysis.ExecutionResult.ReturnCode == 0
+        analysis.Status = analysis.ExecutionResult.Returncode == 0
             ? RepositoryAnalysisStatus.Completed
             : RepositoryAnalysisStatus.Failed;
 

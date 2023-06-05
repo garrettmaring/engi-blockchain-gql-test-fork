@@ -11,7 +11,14 @@ public class _007_AddFailedField : Migration
             from JobAttemptedSnapshots
             update {
                 this.Completed = true
-                this.Failed = false
+                this.ErrorMessage = null
+            }
+        ");
+
+        PatchCollection(@"
+            from SolveJobCommands
+            update {
+                this.JobId = 0
             }
         ");
     }

@@ -6,6 +6,8 @@ public class SolveJobCommand
 {
     public string Id { get; set; } = null!;
     
+    public ulong JobId { get; set; }
+
     public string JobAttemptedSnapshotId { get; set; } = null!;
 
     public EngineAttemptResult EngineResult { get; set; } = null!;

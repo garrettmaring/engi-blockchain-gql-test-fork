@@ -10,7 +10,7 @@ public class JobAttemptedSnapshot : IBlockSnapshot, IDispatched
 
     public bool Completed { get; set; } = false;
 
-    public bool Failed { get; set; } = false;
+    public CommandLineExecutionResult ErrorMessage { get; set; } = null;
 
     public ulong JobId { get; set; }
 

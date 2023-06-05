@@ -8,5 +8,5 @@ public class CommandLineExecutionResult
 
     public string Stderr { get; set; } = null!;
 
-    public int ReturnCode { get; set; }
+    public int Returncode { get; set; }
 }
